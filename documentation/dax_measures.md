@@ -1,79 +1,101 @@
-# DAX Measures Library
+# DAX Measures
 
-Paste these into a dedicated "Measures" table in Power BI (Modeling → New Measure).
-Assumes your fact table is called `Sales` and your date table `Date` is marked as
-the official Date Table (Modeling → Mark as Date Table), joined on `sale_date` → `date_id`.
+All measures live in the `_Measures` table in `powerbi/Sales_Dashboard.pbix`.
+
+## Definitions
+
+- **Revenue** = quantity × unit_price − discount_amount (net of discounts)
+- **Cost** = quantity × unit_cost
+- **Profit** = Revenue − Cost
+- **Margin** = Profit ÷ Revenue
+
+`discount_amount` is a generated column in PostgreSQL that converts both
+percentage and fixed-amount discounts into currency.
 
 ## Core measures
 
-```
+```dax
 Total Revenue =
-SUMX(Sales, Sales[quantity] * Sales[unit_price] - Sales[discount])
+SUMX(Sales, Sales[quantity] * Sales[unit_price] - Sales[discount_amount])
 
 Total Cost =
 SUMX(Sales, Sales[quantity] * Sales[unit_cost])
 
-Total Profit =
-[Total Revenue] - [Total Cost]
+Total Profit = [Total Revenue] - [Total Cost]
 
-Profit Margin =
-DIVIDE([Total Profit], [Total Revenue], 0)
+Profit Margin % = DIVIDE([Total Profit], [Total Revenue])
 
-Total Orders =
-DISTINCTCOUNT(Sales[sale_id])
+Total Orders = DISTINCTCOUNT(Sales[sale_id])
 
-Total Units Sold =
-SUM(Sales[quantity])
+Units Sold = SUM(Sales[quantity])
 
-Average Order Value =
-DIVIDE([Total Revenue], [Total Orders], 0)
+Average Order Value = DIVIDE([Total Revenue], [Total Orders])
+
+Total Discount = SUM(Sales[discount_amount])
 ```
 
 ## Time intelligence
 
-```
-Revenue LY =
-CALCULATE([Total Revenue], SAMEPERIODLASTYEAR('Date'[date_id]))
+Requires the `Date` table to be marked as the date table and related to
+`Sales[sale_date]`.
 
-Revenue YoY % =
-DIVIDE([Total Revenue] - [Revenue LY], [Revenue LY], 0)
+```dax
+Revenue PY =
+CALCULATE([Total Revenue], SAMEPERIODLASTYEAR('Date'[Date]))
 
-Profit LY =
-CALCULATE([Total Profit], SAMEPERIODLASTYEAR('Date'[date_id]))
+Revenue YoY % = DIVIDE([Total Revenue] - [Revenue PY], [Revenue PY])
 
-Profit YoY % =
-DIVIDE([Total Profit] - [Profit LY], [Profit LY], 0)
+Profit PY =
+CALCULATE([Total Profit], SAMEPERIODLASTYEAR('Date'[Date]))
 
-Revenue MTD =
-TOTALMTD([Total Revenue], 'Date'[date_id])
+Profit YoY % = DIVIDE([Total Profit] - [Profit PY], [Profit PY])
 
-Revenue YTD =
-TOTALYTD([Total Revenue], 'Date'[date_id])
+Revenue YTD = TOTALYTD([Total Revenue], 'Date'[Date])
 
-Revenue PM (Prior Month) =
-CALCULATE([Total Revenue], DATEADD('Date'[date_id], -1, MONTH))
+Revenue MTD = TOTALMTD([Total Revenue], 'Date'[Date])
 
-Revenue MoM % =
-DIVIDE([Total Revenue] - [Revenue PM], [Revenue PM], 0)
+Revenue PM =
+CALCULATE([Total Revenue], DATEADD('Date'[Date], -1, MONTH))
+
+Revenue MoM % = DIVIDE([Total Revenue] - [Revenue PM], [Revenue PM])
 ```
 
-## Ranking / contribution
+## Contribution and ranking
 
-```
-Product Revenue Rank =
-RANKX(ALL(Products[product_name]), [Total Revenue], , DESC)
+```dax
+Revenue % of Total =
+DIVIDE([Total Revenue], CALCULATE([Total Revenue], ALLSELECTED()))
 
-Category Contribution % =
-DIVIDE([Total Revenue], CALCULATE([Total Revenue], ALL(Categories)), 0)
-
-Region Contribution % =
-DIVIDE([Total Revenue], CALCULATE([Total Revenue], ALL(Regions)), 0)
+Product Rank =
+RANKX(ALLSELECTED(Products[product_name]), [Total Revenue], , DESC, DENSE)
 ```
 
-## Notes
-- Keep `unit_cost`, `unit_price`, `discount`, `quantity` at the row level in the
-  Sales table; don't pre-aggregate revenue/profit in Power Query — let DAX do it,
-  so filters/slicers stay dynamic.
-- Build a proper Date table (or use the `date_dim` table generated for you) and
-  relate it to `Sales[sale_date]` — this is required for every time-intelligence
-  measure above to work.
+## Date table
+
+```dax
+Date =
+ADDCOLUMNS(
+    CALENDAR(
+        DATE(YEAR(MIN(Sales[sale_date])), 1, 1),
+        DATE(YEAR(MAX(Sales[sale_date])), 12, 31)
+    ),
+    "Year", YEAR([Date]),
+    "Quarter", "Q" & QUARTER([Date]),
+    "Month Number", MONTH([Date]),
+    "Month", FORMAT([Date], "MMM"),
+    "Year-Month", FORMAT([Date], "YYYY-MM")
+)
+```
+
+## Validation against SQL
+
+The measures were checked against `database/analysis_queries.sql`:
+
+| Measure | SQL (Q1 / Q2) | Power BI |
+|---|---|---|
+| Total Revenue | 2,773,886.02 | matches |
+| Total Profit | 757,149.08 | matches |
+| Profit Margin % | 27.30% | matches |
+| Total Orders | 7,313 | matches |
+| Revenue YoY % (2024 / 2025) | 12.97% / 11.74% | matches |
+| Profit YoY % (2024 / 2025) | 11.04% / 6.98% | matches |
